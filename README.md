@@ -161,3 +161,87 @@ sekaligus. Hasilnya true kalau semua valid dan false kalau ada yang gagal.
 Saat Simpan ditekan, kalau validate() bernilai false, pesan error muncul di bawah field dan data
 tidak disimpan. Kalau true, data baru diproses. Contoh nilai yang ditolak: pada field deskripsi,
 kalau pengguna tidak mengisinya, karena value dari string input tersebut tidak boleh empty.
+
+### Tugas 9
+1. Mengapa kita menggunakan @JsonSerializable(fieldRename: FieldRename.snake) dan
+   @JsonKey(includeToJson: false) alih-alih mengirim objek Map<String, dynamic> mentah langsung dari
+   widget? Jelaskan satu bug yang dicegah atau dapat dicegah oleh pendekatan ini pada model bagianmu.
+
+Dart memakai penamaan camelCase (misalnya startDate), sedangkan Django REST Framework memakai
+snake_case (start_date). Dengan fieldRename: FieldRename.snake, generator json_serializable
+memetakan keduanya secara otomatis dan konsisten. Map mentah memakai kunci string yang tersebar di
+banyak widget, sehingga salah ketik tidak terdeteksi kompiler dan baru muncul saat runtime.
+Sementara itu @JsonKey(includeToJson: false) dipakai untuk field milik server seperti id, createdAt,
+atau owner, yang hanya dibaca dari respons dan tidak boleh ikut dikirim kembali.
+
+Satu bug yang dicegah: bila widget mengirim {'startDate': ..., 'imageUrl': ...} secara manual, DRF
+mencari start_date dan image_url, sehingga field wajib dianggap hilang dan server membalas 400.
+Kalau field-nya opsional, datanya malah diam-diam dibuang dan tersimpan kosong. Tanpa includeToJson:
+false, request PUT atau PATCH juga ikut mengirim id atau created_at yang sudah basi, dan pada
+serializer yang tidak menandainya read_only, klien bisa menimpa nilai milik server (mass
+assignment). Satu catatan, akronim seperti githubURL akan menjadi github_u_r_l, jadi untuk kasus
+itu tetap perlu @JsonKey(name: 'github_url').
+
+2. Mengapa Future yang diteruskan ke FutureBuilder harus diinisialisasi di dalam initState()
+   alih-alih langsung di dalam build(), dan mengapa ApiClient sebaiknya melempar ApiException
+   daripada mengembalikan null pada respons HTTP non-2xx?
+
+Method build() bisa dipanggil berkali-kali, misalnya karena setState, rebuild widget induk,
+munculnya keyboard, rotasi layar, atau perubahan tema. Jika Future dibuat di dalam build(), setiap
+rebuild menghasilkan objek Future baru, sehingga FutureBuilder kembali ke status waiting dan
+mengirim ulang request HTTP. Dampaknya UI berkedip, request terduplikasi, dan bisa terjadi loop tak
+berujung bila hasilnya memicu setState. Dengan initState(), Future dibuat sekali dan disimpan di
+field State; untuk refresh, field itu ditugaskan ulang di dalam setState.
+
+Mengembalikan null membuang informasi penting: UI tidak bisa membedakan data kosong, 401 (perlu
+login ulang), 404, 400 dengan error validasi, 500, atau jaringan putus. null juga mudah diabaikan
+sehingga berujung pada layar kosong atau error null-dereference tanpa penjelasan, dan pada
+FutureBuilder nilai snapshot.data == null menjadi ambigu antara loading, kosong, atau gagal.
+ApiException yang membawa statusCode, pesan, dan body masuk ke jalur snapshot.hasError, memaksa
+pemanggil menanganinya, dan memungkinkan UI menampilkan pesan yang tepat, tombol retry, atau
+mengarahkan ke halaman login saat 401.
+
+3. Bandingkan SessionAuthentication milik Django (dari Tutorial 04/07) dengan TokenAuthentication
+   milik DRF (dari Tutorial 10). Mengapa myportfolio_mobile menggunakan TokenAuthentication
+   sementara SessionAuthentication tetap diaktifkan pada backend Django?
+
+SessionAuthentication menyimpan status login di server dan mengenali pengguna lewat cookie
+sessionid yang dilampirkan browser secara otomatis di setiap request. Karena cookie dikirim
+otomatis, mekanisme ini mewajibkan perlindungan CSRF untuk request yang mengubah data.
+TokenAuthentication bekerja berbeda: klien login ke endpoint token, menerima sebuah key yang
+disimpan di tabel Token, lalu mengirimkannya sendiri lewat header Authorization: Token <key> di
+setiap request. Karena header tidak dikirim otomatis oleh browser, CSRF tidak relevan di sini.
+
+Aplikasi mobile Flutter tidak punya cookie jar seperti browser, sehingga memakai session berarti
+harus mengelola cookie dan token CSRF secara manual, padahal token cukup disimpan di
+flutter_secure_storage dan ditempel ke header. SessionAuthentication tetap diaktifkan karena web
+portfolio dari Tutorial 04/07, Django admin, dan Browsable API DRF masih bergantung pada login
+berbasis session. DRF memungkinkan beberapa kelas autentikasi didaftarkan di
+DEFAULT_AUTHENTICATION_CLASSES; kelas-kelas itu dicoba berurutan dan yang pertama berhasil dipakai,
+jadi web dan mobile dapat berbagi backend yang sama. Perlu diingat bahwa token DRF bawaan tidak
+kedaluwarsa, sehingga harus dihapus saat logout dan selalu dikirim lewat HTTPS.
+
+4. Jelaskan peran job build (very_good_workflows) dan build_apk dalam pipeline
+   .github/workflows/main.yaml milikmu (termasuk pemeriksaan apa saja yang dijalankan
+   very_good_workflows di balik layar). Mengapa berkas *.g.dart dimasukkan ke .gitignore meskipun
+   CI membutuhkannya untuk menganalisis dan membangun aplikasi?
+
+Job build memanggil reusable workflow flutter_package.yml dari very_good_workflows, yang bertugas
+memastikan kualitas kode. Ia melakukan checkout dan menyiapkan Flutter dengan cache, lalu memasang
+dependensi lewat very_good packages get, menjalankan perintah setup bila diisi, memeriksa format
+dengan dart format --set-exit-if-changed, dan menjalankan flutter analyze. Terakhir ia menjalankan
+very_good test dengan coverage dan batas minimum coverage; nilai bawaan min_coverage adalah 100,
+jadi job bisa gagal bila coverage-mu lebih rendah kecuali nilainya diturunkan. Job build_apk adalah
+job buatanmu (isinya saya asumsikan karena belum melihat file aslinya): umumnya ia menyiapkan Java
+dan Flutter, menjalankan build_runner, membangun APK dengan flutter build apk --release, lalu
+mengunggahnya sebagai artifact, dan biasanya diberi needs: build agar APK hanya dibuat bila semua
+pemeriksaan lolos.
+
+Berkas *.g.dart di-.gitignore karena ia hasil generasi dari anotasi di model, bukan kode tulisan
+tangan. Bila di-commit, diff pull request menjadi bising, konflik merge lebih sering terjadi, dan
+file bisa basi bila model diubah tetapi generator lupa dijalankan. Dengan tidak meng-commit-nya,
+sumber kebenaran cukup anotasi di model, dan CI membuat ulang file itu di setiap run sehingga
+selalu sinkron dengan kode terbaru. Konsekuensinya, setiap job yang membutuhkannya (analyze, test,
+build APK) harus menjalankan dart run build_runner build --delete-conflicting-outputs lebih dulu,
+misalnya lewat input setup pada job build, karena input setup dijalankan sebelum langkah format.
+Tanpa itu, analisis akan gagal dengan error part file tidak ditemukan.
